@@ -1,4 +1,4 @@
-﻿import hashlib
+import hashlib
 import json
 import re
 from datetime import datetime
@@ -575,3 +575,142 @@ if st.button("Run Attribution Scan"):
         st.info("High ambiguity: Multiple centres share similar overlap with this partial leak.")
 
       st.table(top_candidates)
+      #code for analised .............
+      import re
+from datetime import datetime, timezone
+
+def parse_leaked_ids(raw_text: str) -> list[str]:
+  return [x.strip().upper() for x in re.split(r"[,\s]+", raw_text or "") if x.strip()]
+
+
+def is_time_in_window(now_t, start_t, end_t) -> bool:
+  if start_t <= end_t:
+    return start_t <= now_t <= end_t
+  return now_t >= start_t or now_t <= end_t
+
+
+def analyze_leak(
+    bank: list[dict],
+    all_papers: dict[int, dict],
+    raw_leak_input: str,
+    suspect_centre: int | None = None,
+) -> dict:
+  leaked_ids = parse_leaked_ids(raw_leak_input)
+  unique_leaked = list(dict.fromkeys(leaked_ids))
+  bank_map = {q["qid"].upper(): q for q in bank}
+
+  valid_leaked = [qid for qid in unique_leaked if qid in bank_map]
+  fabricated_leaked = [qid for qid in unique_leaked if qid not in bank_map]
+  valid_set = set(valid_leaked)
+
+  rankings = []
+  for cid, pdata in all_papers.items():
+    paper_qids = {q.upper() for q in pdata["qids"]}
+    matched = sorted(valid_set.intersection(paper_qids))
+    match_count = len(matched)
+    leak_coverage_pct = (
+        round((match_count / len(unique_leaked)) * 100.0, 1)
+        if unique_leaked
+        else 0.0
+    )
+    paper_share_pct = round((match_count / 90.0) * 100.0, 1)
+    rankings.append({
+        "centre_id": cid,
+        "centre": pdata["centre_id"],
+        "cohort": "Offline" if pdata["offline_cohort"] else "Online",
+        "matched_count": match_count,
+        "pct_of_leaked_found": leak_coverage_pct,
+        "pct_of_centre_paper": paper_share_pct,
+        "fingerprint_16": paper_fingerprint(cid, pdata)[:16],
+        "matched_qids": matched,
+        "matched_sample": ", ".join(matched[:6]),
+    })
+
+  rankings.sort(key=lambda r: (-r["matched_count"], r["centre_id"]))
+
+  top_score = rankings[0]["matched_count"] if rankings else 0
+  second_score = rankings[1]["matched_count"] if len(rankings) > 1 else 0
+  margin = top_score - second_score
+  tied_top = [r["centre_id"] for r in rankings if r["matched_count"] == top_score]
+
+  fab_ratio = (len(fabricated_leaked) / len(unique_leaked)) if unique_leaked else 0.0
+  confidence = 0.0
+  if top_score > 0 and unique_leaked:
+    confidence = max(
+        0.0,
+        min(
+            1.0,
+            (top_score / len(unique_leaked))
+            * (1.0 - 0.5 * fab_ratio)
+            * (0.5 + 0.5 * (margin / max(1, top_score))),
+        ),
+    )
+  uncertainty_pct = round((1.0 - confidence) * 100.0, 1)
+
+  target_comparison = None
+  if suspect_centre is not None:
+    target_paper = all_papers[int(suspect_centre)]
+    target_set = {q.upper() for q in target_paper["qids"]}
+    matched_target = [qid for qid in unique_leaked if qid in target_set]
+    other_bank_qids = [
+        qid for qid in unique_leaked if qid in bank_map and qid not in target_set
+    ]
+    target_match_rate = (
+        len(matched_target) / len(unique_leaked) if unique_leaked else 0.0
+    )
+    target_comparison = {
+        "centre_id": int(suspect_centre),
+        "centre_code": target_paper["centre_id"],
+        "matched_qids": matched_target,
+        "other_bank_qids": other_bank_qids,
+        "fabricated_qids": fabricated_leaked,
+        "match_rate": target_match_rate,
+        "uncertainty": round(1.0 - target_match_rate, 2),
+    }
+
+  report_payload = {
+      "generated_at": datetime.now(timezone.utc).isoformat(),
+      "total_centres_scanned": len(all_papers),
+      "input_tokens_count": len(leaked_ids),
+      "unique_tokens_count": len(unique_leaked),
+      "verified_bank_qids": valid_leaked,
+      "fabricated_or_unknown_qids": fabricated_leaked,
+      "ambiguity_margin": margin,
+      "uncertainty_pct": uncertainty_pct,
+      "tied_top_centres": tied_top,
+      "top_suspects": [
+          {k: v for k, v in row.items() if k != "matched_qids"}
+          for row in rankings[:5]
+      ],
+  }
+
+  return {
+      "leaked_ids": leaked_ids,
+      "unique_leaked": unique_leaked,
+      "valid_leaked": valid_leaked,
+      "fabricated_leaked": fabricated_leaked,
+      "rankings": rankings,
+      "top_score": top_score,
+      "second_score": second_score,
+      "margin": margin,
+      "tied_top": tied_top,
+      "uncertainty_pct": uncertainty_pct,
+      "target_comparison": target_comparison,
+      "report_payload": report_payload,
+  }
+def paper_fingerprint(centre_id: int, paper_obj: dict) -> str:
+  canonical = json.dumps(
+      {
+          "centre_id": int(centre_id),
+          "qids": sorted(list(paper_obj["qids"])),
+      },
+      sort_keys=True,
+  )
+  return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def verify_paper_fingerprint(
+    centre_id: int, paper_obj: dict, expected_sha256: str
+) -> bool:
+  actual = paper_fingerprint(centre_id, paper_obj)
+  return actual.lower() == (expected_sha256 or "").strip().lower()
