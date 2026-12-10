@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 
 import pandas as pd
 import streamlit as st
+import uuid
 
 from app import (
     analyze_leak,
+    apply_invisible_watermark,
     build_offline_payload,
     build_question_bank,
     generate_all_papers,
@@ -213,8 +215,6 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
-
-
 @st.cache_data
 def get_system_data():
   bank = build_question_bank()
@@ -755,3 +755,104 @@ if st.button("Trace Excerpt Sequence", key="wm_trace_btn"):
     st.dataframe(pd.DataFrame(traced), use_container_width=True, hide_index=True)
   else:
     st.info("No matching question IDs found in centre papers.")
+    #database
+    import uuid
+from app import (
+    fetch_authoriser_activity,
+    init_audit_db,
+    log_authoriser_activity,
+)
+import pandas as pd
+import streamlit as st
+
+init_audit_db()
+
+if "auth_logged_in" not in st.session_state:
+  st.session_state["auth_logged_in"] = False
+if "auth_id" not in st.session_state:
+  st.session_state["auth_id"] = "AUTH-01"
+if "auth_session_id" not in st.session_state:
+  st.session_state["auth_session_id"] = None
+
+# --- Authority Login / Logout Bar ---
+with st.sidebar:
+  st.markdown("### Authority Session")
+  if not st.session_state["auth_logged_in"]:
+    auth_input = st.text_input(
+        "Authority ID", value="AUTH-01", key="sb_auth_id"
+    )
+    if st.button("Log In", key="sb_login_btn"):
+      sid = str(uuid.uuid4())[:8]
+      st.session_state["auth_logged_in"] = True
+      st.session_state["auth_id"] = auth_input.strip().upper() or "AUTH-01"
+      st.session_state["auth_session_id"] = sid
+      log_authoriser_activity(
+          session_id=sid,
+          authority_id=st.session_state["auth_id"],
+          centre_id=0,
+          action="LOGIN",
+          status="ACTIVE",
+          details={"event": "authority_login"},
+      )
+      st.rerun()
+  else:
+    st.success(f"Logged in: {st.session_state['auth_id']}")
+    st.caption(f"Session: `{st.session_state['auth_session_id']}`")
+    if st.button("Log Out", key="sb_logout_btn"):
+      sid = st.session_state["auth_session_id"]
+      aid = st.session_state["auth_id"]
+      log_authoriser_activity(
+          session_id=sid,
+          authority_id=aid,
+          centre_id=0,
+          action="LOGOUT",
+          status="ENDED",
+          details={"event": "authority_logout"},
+      )
+      st.session_state["auth_logged_in"] = False
+      st.session_state["auth_session_id"] = None
+      st.rerun()
+
+
+def record_action(
+    centre_id: int,
+    action: str,
+    status: str,
+    approval_count: int = 0,
+    approval_mask: int = 0,
+    details: dict | None = None,
+):
+  aid = (
+      st.session_state["auth_id"]
+      if st.session_state["auth_logged_in"]
+      else "UNAUTHENTICATED"
+  )
+  sid = st.session_state["auth_session_id"] or "NO-SESSION"
+  log_authoriser_activity(
+      session_id=sid,
+      authority_id=aid,
+      centre_id=centre_id,
+      action=action,
+      status=status,
+      approval_count=approval_count,
+      approval_mask=approval_mask,
+      details=details,
+  )
+
+
+# Example inside your actions:
+# record_action(rel_centre, "ARM_CLOCK", "ARMED", details={"clock": "09:00"})
+# record_action(rel_centre, "ISSUE_RELEASE_PAYLOAD", "AUTHORIZED" if unlocked else "DENIED", approval_count, approval_mask)
+
+# --- Activity Log Viewer ---
+st.markdown("### Authority Activity & Session Log")
+filter_auth = st.text_input(
+    "Filter by Authority ID (leave blank for all)", value="", key="log_filter_auth"
+).strip().upper()
+log_rows = fetch_authoriser_activity(
+    limit=100, authority_id=filter_auth if filter_auth else None
+)
+if log_rows:
+  st.dataframe(pd.DataFrame(log_rows), use_container_width=True, hide_index=True)
+else:
+  st.caption("No activity logs found.")

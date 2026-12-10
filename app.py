@@ -300,3 +300,105 @@ def analyze_leak(
       "target_comparison": target_comparison,
       "report_payload": report_payload,
   }
+    #database................
+from datetime import datetime, timedelta, timezone
+import json
+import sqlite3
+import uuid
+
+DB_PATH = "ghost_paper_audit.db"
+
+
+def init_audit_db(db_path: str = DB_PATH) -> None:
+  with sqlite3.connect(db_path) as conn:
+    conn.execute("""
+            CREATE TABLE IF NOT EXISTS authoriser_activity (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id TEXT NOT NULL,
+                authority_id TEXT NOT NULL,
+                timestamp_utc TEXT NOT NULL,
+                timestamp_ist TEXT NOT NULL,
+                centre_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                status TEXT NOT NULL,
+                approval_count INTEGER NOT NULL,
+                approval_mask INTEGER NOT NULL,
+                details_json TEXT NOT NULL
+            )
+            """)
+    conn.commit()
+
+
+def log_authoriser_activity(
+    session_id: str,
+    authority_id: str,
+    centre_id: int,
+    action: str,
+    status: str,
+    approval_count: int = 0,
+    approval_mask: int = 0,
+    details: dict | None = None,
+    db_path: str = DB_PATH,
+) -> None:
+  init_audit_db(db_path)
+  now_utc = datetime.now(timezone.utc)
+  # IST is UTC+05:30
+  now_ist = now_utc.astimezone(
+      timezone(timedelta(hours=5, minutes=30)))
+  payload_str = json.dumps(details or {}, sort_keys=True)
+  with sqlite3.connect(db_path) as conn:
+    conn.execute(
+        """
+            INSERT INTO authoriser_activity (
+                session_id, authority_id, timestamp_utc, timestamp_ist,
+                centre_id, action, status, approval_count, approval_mask, details_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+        (
+            session_id,
+            authority_id,
+            now_utc.isoformat(),
+            now_ist.strftime("%Y-%m-%d %H:%M:%S IST"),
+            int(centre_id),
+            action,
+            status,
+            int(approval_count),
+            int(approval_mask),
+            payload_str,
+        ),
+    )
+    conn.commit()
+
+
+def fetch_authoriser_activity(
+    limit: int = 100,
+    authority_id: str | None = None,
+    db_path: str = DB_PATH,
+) -> list[dict]:
+  init_audit_db(db_path)
+  with sqlite3.connect(db_path) as conn:
+    conn.row_factory = sqlite3.Row
+    if authority_id and authority_id != "ALL":
+      rows = conn.execute(
+          """
+                SELECT id, session_id, authority_id, timestamp_ist, timestamp_utc,
+                       centre_id, action, status, approval_count, approval_mask, details_json
+                FROM authoriser_activity
+                WHERE authority_id = ?
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+          (authority_id, int(limit)),
+      ).fetchall()
+    else:
+      rows = conn.execute(
+          """
+                SELECT id, session_id, authority_id, timestamp_ist, timestamp_utc,
+                       centre_id, action, status, approval_count, approval_mask, details_json
+                FROM authoriser_activity
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+          (int(limit),),
+      ).fetchall()
+  return [dict(r) for r in rows]
