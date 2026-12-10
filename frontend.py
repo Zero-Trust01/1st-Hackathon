@@ -727,3 +727,31 @@ with tab4:
           """,
           unsafe_allow_html=True,
       )
+      st.markdown("#### Invisible Watermark & Sequence Trace")
+wm_centre = st.number_input(
+    "Inspect Watermarked Order for Centre (1–500)",
+    min_value=1,
+    max_value=500,
+    value=1,
+    key="wm_inspect_cid",
+)
+wm_bundle = apply_invisible_watermark(
+    int(wm_centre), all_papers[int(wm_centre)]["questions"]
+)
+st.caption(
+    f"Watermark Signature: `{wm_bundle['wm_signature']}` | Sample Order:"
+    f" `{', '.join(wm_bundle['wm_order_qids'][:8])}`"
+)
+
+excerpt_raw = st.text_input(
+    "Observed Question IDs in Photo / Excerpt Order",
+    value=", ".join(wm_bundle["wm_order_qids"][:5]),
+    key="wm_excerpt_input",
+)
+if st.button("Trace Excerpt Sequence", key="wm_trace_btn"):
+  excerpt_ids = parse_leaked_ids(excerpt_raw)
+  traced = trace_watermarked_excerpt(all_papers, excerpt_ids)
+  if traced:
+    st.dataframe(pd.DataFrame(traced), use_container_width=True, hide_index=True)
+  else:
+    st.info("No matching question IDs found in centre papers.")
